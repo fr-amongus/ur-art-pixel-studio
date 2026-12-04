@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { Download, Eraser, Trash2, Undo2, Redo2, MousePointer2, Globe2, LogIn, RefreshCw, PaintBucket, Replace } from 'lucide-react'
 import { blink } from '@/blink/client'
@@ -19,9 +19,46 @@ const canvasPresets = [
 ]
 
 type Point = { x: number; y: number }
-type DrawPoint = Point & { pressure: number }
+type DrawPoint = Point & { pressure: number; breakBefore?: boolean }
 type Stroke = { points: DrawPoint[]; color: string; size: number; erase: boolean }
 type CanvasAction = { points: DrawPoint[]; color: string; size: number; erase: boolean } | { kind: 'fill'; x: number; y: number; color: string; tolerance: number } | { kind: 'replace'; from: string; to: string | null; tolerance: number }
+const HISTORY_LIMIT = 50
+
+function drawPixelSegment(ctx: CanvasRenderingContext2D, from: DrawPoint, to: DrawPoint, stroke: Stroke) {
+  ctx.save()
+  ctx.globalCompositeOperation = stroke.erase ? 'destination-out' : 'source-over'
+  ctx.fillStyle = stroke.color
+  const diameter = Math.max(1, Math.round(stroke.size * ((from.pressure + to.pressure) / 2)))
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  const steps = Math.max(Math.abs(dx), Math.abs(dy), 1)
+  ctx.beginPath()
+  for (let step = 0; step <= steps; step++) {
+    ctx.rect(Math.round(from.x + dx * step / steps), Math.round(from.y + dy * step / steps), diameter, diameter)
+  }
+  ctx.fill()
+  ctx.restore()
+}
+
+function scaleActions(actions: CanvasAction[], scaleX: number, scaleY: number, width: number, height: number, maxBrushSize: number) {
+  return actions.map((action) => {
+    if ('kind' in action) {
+      return action.kind === 'fill'
+        ? { ...action, x: Math.max(0, Math.min(width - 1, Math.floor(action.x * scaleX))), y: Math.max(0, Math.min(height - 1, Math.floor(action.y * scaleY))) }
+        : action
+    }
+    return {
+      ...action,
+      size: Math.min(maxBrushSize, Math.max(1, action.size * Math.min(scaleX, scaleY))),
+      points: action.points.map((point) => ({
+        x: Math.max(0, Math.min(width - 1, Math.round(point.x * scaleX))),
+        y: Math.max(0, Math.min(height - 1, Math.round(point.y * scaleY))),
+        pressure: point.pressure ?? 0.5,
+        breakBefore: point.breakBefore,
+      })),
+    }
+  })
+}
 
 function parseHex(value: string): [number, number, number] | null {
   const raw = value.trim().replace(/^#/, '')
@@ -121,6 +158,8 @@ function UrArtStudio() {
   const [size, setSize] = useState(4)
   const [canvasWidth, setCanvasWidth] = useState(1152)
   const [canvasHeight, setCanvasHeight] = useState(1000)
+  const [draftWidth, setDraftWidth] = useState('1152')
+  const [draftHeight, setDraftHeight] = useState('1000')
   const [tool, setTool] = useState<'draw' | 'erase' | 'fill'>('draw')
   const [fromColor, setFromColor] = useState('#5c8df6')
   const [toColor, setToColor] = useState('#58d68d')
@@ -129,11 +168,12 @@ function UrArtStudio() {
   const [strokes, setStrokes] = useState<CanvasAction[]>([])
   const [history, setHistory] = useState<CanvasAction[][]>([])
   const [redoStack, setRedoStack] = useState<CanvasAction[][]>([])
+  const historyRef = useRef<CanvasAction[][]>([])
+  const redoStackRef = useRef<CanvasAction[][]>([])
   const drawingRef = useRef(false)
   const activeStrokeRef = useRef<Stroke | null>(null)
   const activePointsRef = useRef<DrawPoint[]>([])
   const lastPointRef = useRef<DrawPoint | null>(null)
-  const rafRef = useRef<number | null>(null)
   const strokesRef = useRef<CanvasAction[]>([])
   const [status, setStatus] = useState('Canvas ready')
   const [exportName, setExportName] = useState('ur-art')
@@ -152,7 +192,7 @@ function UrArtStudio() {
     return unsubscribe
   }, [])
 
-  const drawingsTable = blink.db.table<PublicDrawingsRow>('public_drawings')
+  const drawingsTable = useMemo(() => blink.db.table<PublicDrawingsRow>('public_drawings'), [])
 
   const loadGallery = useCallback(async () => {
     try {
@@ -176,29 +216,25 @@ function UrArtStudio() {
 
   useEffect(() => { strokesRef.current = strokes }, [strokes])
 
-  const getPoint = (event: PointerEvent | ReactPointerEvent<HTMLCanvasElement>): DrawPoint => {
+  const commitAction = (action: CanvasAction) => {
+    const current = strokesRef.current
+    const nextHistory = [...historyRef.current, current].slice(-HISTORY_LIMIT)
+    const nextStrokes = [...current, action]
+    historyRef.current = nextHistory
+    redoStackRef.current = []
+    strokesRef.current = nextStrokes
+    setHistory(nextHistory)
+    setRedoStack([])
+    setStrokes(nextStrokes)
+  }
+
+  const getPoint = (event: PointerEvent | ReactPointerEvent<HTMLCanvasElement>, rect = canvasRef.current!.getBoundingClientRect()): DrawPoint => {
     const canvas = canvasRef.current!
-    const rect = canvas.getBoundingClientRect()
     return {
       x: Math.max(0, Math.min(canvas.width - 1, Math.floor((event.clientX - rect.left) * (canvas.width / rect.width)))),
       y: Math.max(0, Math.min(canvas.height - 1, Math.floor((event.clientY - rect.top) * (canvas.height / rect.height)))),
       pressure: event.pointerType === 'mouse' ? 0.5 : Math.max(0.1, event.pressure || 0.5),
     }
-  }
-
-  const drawSegment = (ctx: CanvasRenderingContext2D, from: DrawPoint, to: DrawPoint, stroke: Stroke) => {
-    ctx.save()
-    ctx.globalCompositeOperation = stroke.erase ? 'destination-out' : 'source-over'
-    ctx.strokeStyle = stroke.color
-    ctx.fillStyle = stroke.color
-    const diameter = Math.max(1, Math.round(stroke.size * ((from.pressure + to.pressure) / 2)))
-    const dx = to.x - from.x
-    const dy = to.y - from.y
-    const steps = Math.max(Math.abs(dx), Math.abs(dy), 1)
-    for (let step = 0; step <= steps; step++) {
-      ctx.fillRect(Math.round(from.x + dx * step / steps), Math.round(from.y + dy * step / steps), diameter, diameter)
-    }
-    ctx.restore()
   }
 
   const redraw = (nextStrokes: CanvasAction[]) => {
@@ -216,8 +252,12 @@ function UrArtStudio() {
       }
       if (!action.points.length) continue
       const first = action.points[0]
-      drawSegment(ctx, first, first, action)
-      for (let index = 1; index < action.points.length; index++) drawSegment(ctx, action.points[index - 1], action.points[index], action)
+      drawPixelSegment(ctx, first, first, action)
+      for (let index = 1; index < action.points.length; index++) {
+        const point = action.points[index]
+        if (point.breakBefore) drawPixelSegment(ctx, point, point, action)
+        else drawPixelSegment(ctx, action.points[index - 1], point, action)
+      }
     }
   }
 
@@ -230,64 +270,81 @@ function UrArtStudio() {
       const count = applyFill(ctx, point.x, point.y, color, tolerance)
       if (count < 0) { setStatus('Bucket fill is limited to canvases below 8 million pixels'); return }
       if (!count) { setStatus('No connected pixels to fill'); return }
-      const action: CanvasAction = { kind: 'fill', x: point.x, y: point.y, color, tolerance }
-      setHistory((current) => [...current, strokesRef.current]); setRedoStack([]); setStrokes((current) => { const next = [...current, action]; strokesRef.current = next; return next })
+      commitAction({ kind: 'fill', x: point.x, y: point.y, color, tolerance })
       setStatus(`Filled ${count.toLocaleString()} connected pixels`)
       return
     }
     event.currentTarget.setPointerCapture(event.pointerId)
-    setHistory((current) => [...current, strokes])
-    setRedoStack([])
     const first = getPoint(event)
     const nextStroke: Stroke = { points: [first], color, size, erase: tool === 'erase' }
     activeStrokeRef.current = nextStroke
     const ctx = event.currentTarget.getContext('2d')
-    if (ctx) drawSegment(ctx, first, first, nextStroke)
+    if (ctx) drawPixelSegment(ctx, first, first, nextStroke)
     activePointsRef.current = [first]
     lastPointRef.current = first
     drawingRef.current = true
-    setStrokes((current) => { const next = [...current, nextStroke]; strokesRef.current = next; return next })
+    const nextHistory = [...historyRef.current, strokesRef.current].slice(-HISTORY_LIMIT)
+    const nextStrokes = [...strokesRef.current, nextStroke]
+    historyRef.current = nextHistory
+    redoStackRef.current = []
+    strokesRef.current = nextStrokes
+    setHistory(nextHistory)
+    setRedoStack([])
+    setStrokes(nextStrokes)
   }
 
   const draw = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!drawingRef.current) return
     const nativeEvent = event.nativeEvent
     const samples = typeof nativeEvent.getCoalescedEvents === 'function' ? nativeEvent.getCoalescedEvents() : [nativeEvent]
-    const ctx = canvasRef.current?.getContext('2d')
+    const canvas = canvasRef.current
+    const ctx = canvas?.getContext('2d')
     if (!ctx) return
     const currentStroke = activeStrokeRef.current
     if (!currentStroke) return
+    const rect = canvas!.getBoundingClientRect()
     for (const sample of samples) {
-      const nextPoint = getPoint(sample)
+      if (sample.clientX < rect.left || sample.clientX > rect.right || sample.clientY < rect.top || sample.clientY > rect.bottom) {
+        lastPointRef.current = null
+        continue
+      }
+      const nextPoint = getPoint(sample, rect)
       const previous = lastPointRef.current
-      if (!previous) continue
-      drawSegment(ctx, previous, nextPoint, currentStroke)
+      if (!previous) {
+        const resumedPoint = { ...nextPoint, breakBefore: activePointsRef.current.length > 0 }
+        drawPixelSegment(ctx, resumedPoint, resumedPoint, currentStroke)
+        activePointsRef.current.push(resumedPoint)
+        lastPointRef.current = resumedPoint
+        continue
+      }
+      drawPixelSegment(ctx, previous, nextPoint, currentStroke)
       activePointsRef.current.push(nextPoint)
       lastPointRef.current = nextPoint
-    }
-    if (rafRef.current === null) {
-      rafRef.current = window.requestAnimationFrame(() => { rafRef.current = null })
     }
   }
 
   const finishDrawing = (event?: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!drawingRef.current) return
-    if (event?.type === 'pointerup' && lastPointRef.current) {
-      const finalPoint = getPoint(event)
+    const completedStroke = activeStrokeRef.current
+    const canvas = canvasRef.current
+    const rect = canvas?.getBoundingClientRect()
+    if (event?.type === 'pointerup' && lastPointRef.current && rect && event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) {
+      const finalPoint = getPoint(event, rect)
       const ctx = canvasRef.current?.getContext('2d')
-      const currentStroke = activeStrokeRef.current
-      if (ctx && currentStroke) drawSegment(ctx, lastPointRef.current, finalPoint, currentStroke)
+      if (ctx && completedStroke) drawPixelSegment(ctx, lastPointRef.current, finalPoint, completedStroke)
       activePointsRef.current.push(finalPoint)
     }
     drawingRef.current = false
-    if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current)
-    rafRef.current = null
     const points = activePointsRef.current
-    if (activeStrokeRef.current) setStrokes((current) => { const next = [...current.slice(0, -1), { ...activeStrokeRef.current!, points }]; strokesRef.current = next; return next })
+    if (completedStroke) {
+      const nextStrokes = [...strokesRef.current.slice(0, -1), { ...completedStroke, points }]
+      strokesRef.current = nextStrokes
+      setStrokes(nextStrokes)
+    }
     activeStrokeRef.current = null
     activePointsRef.current = []
     lastPointRef.current = null
-    setStatus(tool === 'erase' ? 'Erased a mark' : 'Added a mark')
+    if (completedStroke) setStatus(completedStroke.erase ? 'Erased a mark' : 'Added a mark')
   }
 
   const replaceColors = () => {
@@ -298,8 +355,7 @@ function UrArtStudio() {
     const count = applyReplacement(ctx, fromColor, to, tolerance)
     if (count < 0) { setStatus('Color replacement is limited to canvases below 8 million pixels'); return }
     if (!count) { setStatus(`No pixels match ${fromColor}`); return }
-    const action: CanvasAction = { kind: 'replace', from: fromColor, to, tolerance }
-    setHistory((current) => [...current, strokes]); setRedoStack([]); setStrokes((current) => [...current, action])
+    commitAction({ kind: 'replace', from: fromColor, to, tolerance })
     setStatus(`Replaced ${count.toLocaleString()} pixels`)
   }
 
@@ -311,10 +367,14 @@ function UrArtStudio() {
   }
 
   const undo = () => {
-    if (!history.length) return
-    const previous = history[history.length - 1]
-    setRedoStack((current) => [...current, strokes])
-    setHistory((current) => current.slice(0, -1))
+    const currentHistory = historyRef.current
+    if (!currentHistory.length) return
+    const previous = currentHistory[currentHistory.length - 1]
+    const nextRedo = [...redoStackRef.current, strokesRef.current].slice(-HISTORY_LIMIT)
+    historyRef.current = currentHistory.slice(0, -1)
+    redoStackRef.current = nextRedo
+    setRedoStack(nextRedo)
+    setHistory(historyRef.current)
     setStrokes(previous)
     strokesRef.current = previous
     redraw(previous)
@@ -322,10 +382,14 @@ function UrArtStudio() {
   }
 
   const redo = () => {
-    if (!redoStack.length) return
-    const next = redoStack[redoStack.length - 1]
-    setHistory((current) => [...current, strokes])
-    setRedoStack((current) => current.slice(0, -1))
+    const currentRedo = redoStackRef.current
+    if (!currentRedo.length) return
+    const next = currentRedo[currentRedo.length - 1]
+    const nextHistory = [...historyRef.current, strokesRef.current].slice(-HISTORY_LIMIT)
+    historyRef.current = nextHistory
+    redoStackRef.current = currentRedo.slice(0, -1)
+    setHistory(nextHistory)
+    setRedoStack(redoStackRef.current)
     setStrokes(next)
     strokesRef.current = next
     redraw(next)
@@ -333,8 +397,12 @@ function UrArtStudio() {
   }
 
   const clearCanvas = () => {
-    if (!strokes.length) return
-    setHistory((current) => [...current, strokes])
+    const current = strokesRef.current
+    if (!current.length) return
+    const nextHistory = [...historyRef.current, current].slice(-HISTORY_LIMIT)
+    historyRef.current = nextHistory
+    setHistory(nextHistory)
+    redoStackRef.current = []
     setRedoStack([])
     setStrokes([])
     strokesRef.current = []
@@ -347,21 +415,28 @@ function UrArtStudio() {
     if (!canvas) return
     const safeName = exportName.trim().replace(/[^a-zA-Z0-9-_]/g, '-') || 'ur-art'
     const mimeType = `image/${exportFormat}`
-    const exportCanvas = document.createElement('canvas')
-    exportCanvas.width = canvas.width
-    exportCanvas.height = canvas.height
-    const exportContext = exportCanvas.getContext('2d')
-    if (!exportContext) return
-    if (exportFormat === 'jpeg') {
-      exportContext.fillStyle = '#f7f3ff'
-      exportContext.fillRect(0, 0, exportCanvas.width, exportCanvas.height)
+    try {
+      const exportCanvas = document.createElement('canvas')
+      exportCanvas.width = canvas.width
+      exportCanvas.height = canvas.height
+      const exportContext = exportCanvas.getContext('2d')
+      if (!exportContext) throw new Error('Could not prepare the image for export')
+      if (exportFormat === 'jpeg') {
+        exportContext.fillStyle = '#f7f3ff'
+        exportContext.fillRect(0, 0, exportCanvas.width, exportCanvas.height)
+      }
+      exportContext.drawImage(canvas, 0, 0)
+      const dataUrl = exportCanvas.toDataURL(mimeType, 0.95)
+      const actualFormat = dataUrl.match(/^data:image\/([^;]+);/)?.[1] ?? exportFormat
+      const extension = actualFormat === 'jpeg' ? 'jpg' : actualFormat
+      const link = document.createElement('a')
+      link.download = `${safeName}.${extension}`
+      link.href = dataUrl
+      link.click()
+      setStatus(actualFormat === exportFormat ? `${link.download} downloaded` : `Format unavailable; downloaded as ${link.download}`)
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Unable to export this canvas')
     }
-    exportContext.drawImage(canvas, 0, 0)
-    const link = document.createElement('a')
-    link.download = `${safeName}.${exportFormat === 'jpeg' ? 'jpg' : exportFormat}`
-    link.href = exportCanvas.toDataURL(mimeType, 0.95)
-    link.click()
-    setStatus(`${link.download} downloaded`)
   }
 
   const publishDrawing = async () => {
@@ -370,7 +445,7 @@ function UrArtStudio() {
       blink.auth.login(window.location.href)
       return
     }
-    if (!strokes.length) {
+    if (!strokesRef.current.length) {
       setStatus('Draw something before publishing')
       return
     }
@@ -380,7 +455,7 @@ function UrArtStudio() {
       await drawingsTable.create({
         userId: user.id,
         title: exportName.trim() || 'Untitled drawing',
-        canvasData: JSON.stringify(strokes),
+        canvasData: JSON.stringify(strokesRef.current),
         width: canvasWidth,
         height: canvasHeight,
         isPublic: true,
@@ -399,18 +474,20 @@ function UrArtStudio() {
   const resizeCanvas = (nextWidth: number, nextHeight: number) => {
     const width = Math.max(2, Math.min(4096, Math.round(nextWidth)))
     const height = Math.max(2, Math.min(4096, Math.round(nextHeight)))
+    if (width === canvasWidth && height === canvasHeight) return
+    const hasFullCanvasActions = (actions: CanvasAction[]) => actions.some((action) => 'kind' in action)
+    if (width * height > 8_000_000 && (hasFullCanvasActions(strokesRef.current) || historyRef.current.some(hasFullCanvasActions) || redoStackRef.current.some(hasFullCanvasActions))) {
+      setStatus('Resize below 8 million pixels to preserve fill and replacement history')
+      return
+    }
+    if (drawingRef.current) finishDrawing()
     const scaleX = width / canvasWidth
     const scaleY = height / canvasHeight
     const maxBrushSize = Math.max(1, Math.min(8, width, height))
     const nextSize = Math.min(size, maxBrushSize)
-    const nextStrokes = strokesRef.current.map((stroke) => {
-      if ('kind' in stroke) return stroke.kind === 'fill' ? { ...stroke, x: Math.max(0, Math.min(width - 1, Math.floor(stroke.x * scaleX))), y: Math.max(0, Math.min(height - 1, Math.floor(stroke.y * scaleY))) } : stroke
-      return { ...stroke, size: Math.min(maxBrushSize, Math.max(1, stroke.size * Math.min(scaleX, scaleY))), points: stroke.points.map((point) => ({
-        x: Math.max(0, Math.min(width - 1, point.x * scaleX)),
-        y: Math.max(0, Math.min(height - 1, point.y * scaleY)),
-        pressure: point.pressure ?? 0.5,
-      })) }
-    })
+    const nextStrokes = scaleActions(strokesRef.current, scaleX, scaleY, width, height, maxBrushSize)
+    historyRef.current = historyRef.current.map((snapshot) => scaleActions(snapshot, scaleX, scaleY, width, height, maxBrushSize))
+    redoStackRef.current = redoStackRef.current.map((snapshot) => scaleActions(snapshot, scaleX, scaleY, width, height, maxBrushSize))
     const canvas = canvasRef.current
     if (canvas) {
       canvas.width = width
@@ -418,11 +495,13 @@ function UrArtStudio() {
     }
     setCanvasWidth(width)
     setCanvasHeight(height)
+    setDraftWidth(String(width))
+    setDraftHeight(String(height))
     setSize(nextSize)
     setStrokes(nextStrokes)
     strokesRef.current = nextStrokes
-    setHistory([])
-    setRedoStack([])
+    setHistory(historyRef.current)
+    setRedoStack(redoStackRef.current)
     redraw(nextStrokes)
     setStatus(`Canvas resized to ${width} × ${height} px`)
   }
@@ -475,8 +554,8 @@ function UrArtStudio() {
           </ToolPanel>
           <ToolPanel title="Canvas size" eyebrow="03 / dimensions">
             <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1"><span className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">Width</span><input type="number" min={2} max={4096} value={canvasWidth} onChange={(event) => resizeCanvas(Number(event.target.value) || 2, canvasHeight)} className="w-full rounded-lg border border-border bg-secondary/60 px-2.5 py-2 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20" /></label>
-              <label className="space-y-1"><span className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">Height</span><input type="number" min={2} max={4096} value={canvasHeight} onChange={(event) => resizeCanvas(canvasWidth, Number(event.target.value) || 2)} className="w-full rounded-lg border border-border bg-secondary/60 px-2.5 py-2 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20" /></label>
+              <label className="space-y-1"><span className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">Width</span><input type="number" min={2} max={4096} value={draftWidth} onChange={(event) => setDraftWidth(event.target.value)} onBlur={() => resizeCanvas(Number(draftWidth) || 2, canvasHeight)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} className="w-full rounded-lg border border-border bg-secondary/60 px-2.5 py-2 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20" /></label>
+              <label className="space-y-1"><span className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">Height</span><input type="number" min={2} max={4096} value={draftHeight} onChange={(event) => setDraftHeight(event.target.value)} onBlur={() => resizeCanvas(canvasWidth, Number(draftHeight) || 2)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} className="w-full rounded-lg border border-border bg-secondary/60 px-2.5 py-2 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20" /></label>
             </div>
             <div className="mt-3 grid grid-cols-2 gap-1.5">
               {canvasPresets.map((preset) => <button key={preset.label} onClick={() => resizeCanvas(preset.width, preset.height)} className={`rounded-md border px-1.5 py-1.5 font-mono text-[9px] transition hover:border-primary/60 hover:bg-primary/10 ${canvasWidth === preset.width && canvasHeight === preset.height ? 'border-primary/70 bg-primary/10 text-primary' : 'border-border text-muted-foreground'}`}>{preset.label}</button>)}
@@ -498,7 +577,7 @@ function UrArtStudio() {
               <span className="size-1.5 rounded-full bg-primary" /> untitled canvas
             </div>
             <div className="canvas-frame aspect-square w-full overflow-hidden rounded-xl border border-border/80 bg-[#f7f3ff] sm:aspect-[1.2/1] lg:aspect-[1.15/1]">
-              <canvas ref={canvasRef} width={canvasWidth} height={canvasHeight} className="size-full touch-none cursor-crosshair" onPointerDown={startDrawing} onPointerMove={draw} onPointerUp={finishDrawing} onPointerCancel={finishDrawing} />
+              <canvas ref={canvasRef} width={canvasWidth} height={canvasHeight} className="size-full touch-none cursor-crosshair" onPointerDown={startDrawing} onPointerMove={draw} onPointerUp={finishDrawing} onPointerCancel={finishDrawing} onLostPointerCapture={finishDrawing} />
             </div>
             <div className="flex items-center justify-between px-2 pt-3 font-mono text-[10px] uppercase tracking-wider text-muted-foreground"><span>{canvasWidth} × {canvasHeight} px</span><span>pressure ready · {tool} mode</span></div>
           </div>
@@ -586,8 +665,7 @@ function GalleryPreview({ drawing }: { drawing: PublicDrawingsRow }) {
     canvas.height = Number(drawing.height)
     const ctx = canvas.getContext('2d')
     if (!ctx) return
-    ctx.fillStyle = '#f7f3ff'
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
     try {
       const strokes = JSON.parse(drawing.canvasData) as CanvasAction[]
       ctx.imageSmoothingEnabled = false
@@ -598,17 +676,13 @@ function GalleryPreview({ drawing }: { drawing: PublicDrawingsRow }) {
           continue
         }
         if (!action.points.length) continue
-        ctx.save()
-        ctx.globalCompositeOperation = action.erase ? 'destination-out' : 'source-over'
-        ctx.strokeStyle = action.color
-        ctx.lineWidth = action.size
-        ctx.lineCap = 'square'
-        ctx.lineJoin = 'miter'
-        ctx.beginPath()
-        ctx.moveTo(action.points[0].x, action.points[0].y)
-        for (const point of action.points.slice(1)) ctx.lineTo(point.x, point.y)
-        ctx.stroke()
-        ctx.restore()
+        const first = action.points[0]
+        drawPixelSegment(ctx, first, first, action)
+        for (let index = 1; index < action.points.length; index++) {
+          const point = action.points[index]
+          if (point.breakBefore) drawPixelSegment(ctx, point, point, action)
+          else drawPixelSegment(ctx, action.points[index - 1], point, action)
+        }
       }
     } catch {
       ctx.fillStyle = '#726b83'
