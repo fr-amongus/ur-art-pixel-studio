@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import { Download, Eraser, Trash2, Undo2, Redo2, MousePointer2, Globe2, LogIn, RefreshCw, PaintBucket, Replace } from 'lucide-react'
+import { Download, Eraser, Trash2, Undo2, Redo2, MousePointer2, Globe2, LogIn, RefreshCw, PaintBucket, Replace, Pipette, Palette as PaletteIcon, X } from 'lucide-react'
 import { blink } from '@/blink/client'
 import { BlinkClientBoundary } from '@/components/BlinkClientBoundary'
 import type { PublicDrawingsRow } from '@/lib/db-types'
@@ -160,7 +160,7 @@ function UrArtStudio() {
   const [canvasHeight, setCanvasHeight] = useState(1000)
   const [draftWidth, setDraftWidth] = useState('1152')
   const [draftHeight, setDraftHeight] = useState('1000')
-  const [tool, setTool] = useState<'draw' | 'erase' | 'fill'>('draw')
+  const [tool, setTool] = useState<'draw' | 'erase' | 'fill' | 'eyedropper'>('draw')
   const [fromColor, setFromColor] = useState('#5c8df6')
   const [toColor, setToColor] = useState('#58d68d')
   const [replaceMask, setReplaceMask] = useState(false)
@@ -168,6 +168,12 @@ function UrArtStudio() {
   const [strokes, setStrokes] = useState<CanvasAction[]>([])
   const [history, setHistory] = useState<CanvasAction[][]>([])
   const [redoStack, setRedoStack] = useState<CanvasAction[][]>([])
+  const [savedColors, setSavedColors] = useState<string[]>(() => {
+    try {
+      const stored = JSON.parse(window.localStorage.getItem('ur-art-saved-palette') ?? '[]')
+      return Array.isArray(stored) ? stored.filter((value): value is string => typeof value === 'string' && parseHex(value) !== null).slice(0, 48) : []
+    } catch { return [] }
+  })
   const historyRef = useRef<CanvasAction[][]>([])
   const redoStackRef = useRef<CanvasAction[][]>([])
   const drawingRef = useRef(false)
@@ -215,6 +221,22 @@ function UrArtStudio() {
   }, [loadGallery])
 
   useEffect(() => { strokesRef.current = strokes }, [strokes])
+
+  useEffect(() => {
+    try { window.localStorage.setItem('ur-art-saved-palette', JSON.stringify(savedColors)) } catch { /* Palette remains available for this session. */ }
+  }, [savedColors])
+
+  const refreshSavedColors = () => {
+    const ctx = canvasRef.current?.getContext('2d', { willReadFrequently: true })
+    if (!ctx || ctx.canvas.width * ctx.canvas.height > 8_000_000) return
+    const { data } = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height)
+    const colors = new Set<string>()
+    for (let index = 0; index < data.length && colors.size < 48; index += 4) {
+      if (data[index + 3] === 0) continue
+      colors.add(toHex([data[index], data[index + 1], data[index + 2]]))
+    }
+    setSavedColors([...colors])
+  }
 
   const commitAction = (action: CanvasAction) => {
     const current = strokesRef.current
@@ -271,7 +293,19 @@ function UrArtStudio() {
       if (count < 0) { setStatus('Bucket fill is limited to canvases below 8 million pixels'); return }
       if (!count) { setStatus('No connected pixels to fill'); return }
       commitAction({ kind: 'fill', x: point.x, y: point.y, color, tolerance })
+      refreshSavedColors()
       setStatus(`Filled ${count.toLocaleString()} connected pixels`)
+      return
+    }
+    if (tool === 'eyedropper') {
+      const ctx = event.currentTarget.getContext('2d', { willReadFrequently: true })
+      if (!ctx) return
+      const sample = ctx.getImageData(point.x, point.y, 1, 1).data
+      if (!sample[3]) { setStatus('That pixel is transparent'); return }
+      const picked = toHex([sample[0], sample[1], sample[2]])
+      setColor(picked)
+      setTool('draw')
+      setStatus(`Picked ${picked}`)
       return
     }
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -345,6 +379,7 @@ function UrArtStudio() {
     activePointsRef.current = []
     lastPointRef.current = null
     if (completedStroke) setStatus(completedStroke.erase ? 'Erased a mark' : 'Added a mark')
+    if (completedStroke) refreshSavedColors()
   }
 
   const replaceColors = () => {
@@ -356,6 +391,7 @@ function UrArtStudio() {
     if (count < 0) { setStatus('Color replacement is limited to canvases below 8 million pixels'); return }
     if (!count) { setStatus(`No pixels match ${fromColor}`); return }
     commitAction({ kind: 'replace', from: fromColor, to, tolerance })
+    refreshSavedColors()
     setStatus(`Replaced ${count.toLocaleString()} pixels`)
   }
 
@@ -378,6 +414,7 @@ function UrArtStudio() {
     setStrokes(previous)
     strokesRef.current = previous
     redraw(previous)
+    refreshSavedColors()
     setStatus('Undid last mark')
   }
 
@@ -393,6 +430,7 @@ function UrArtStudio() {
     setStrokes(next)
     strokesRef.current = next
     redraw(next)
+    refreshSavedColors()
     setStatus('Redid last mark')
   }
 
@@ -407,7 +445,7 @@ function UrArtStudio() {
     setStrokes([])
     strokesRef.current = []
     redraw([])
-    setStatus('Canvas cleared')
+    setStatus('Canvas cleared; saved palette kept')
   }
 
   const download = () => {
@@ -503,6 +541,7 @@ function UrArtStudio() {
     setHistory(historyRef.current)
     setRedoStack(redoStackRef.current)
     redraw(nextStrokes)
+    refreshSavedColors()
     setStatus(`Canvas resized to ${width} × ${height} px`)
   }
 
@@ -541,6 +580,7 @@ function UrArtStudio() {
             <button onClick={() => setTool('draw')} className={`tool-button ${tool === 'draw' ? 'tool-button-active' : ''}`}><MousePointer2 className="size-4" /><span>Draw</span><kbd>B</kbd></button>
             <button onClick={() => setTool('erase')} className={`tool-button ${tool === 'erase' ? 'tool-button-active' : ''}`}><Eraser className="size-4" /><span>Eraser</span><kbd>E</kbd></button>
             <button onClick={() => setTool('fill')} className={`tool-button ${tool === 'fill' ? 'tool-button-active' : ''}`}><PaintBucket className="size-4" /><span>Bucket fill</span><kbd>G</kbd></button>
+            <button onClick={() => setTool('eyedropper')} className={`tool-button ${tool === 'eyedropper' ? 'tool-button-active' : ''}`}><Pipette className="size-4" /><span>Pick color</span><kbd>I</kbd></button>
           </ToolPanel>
           <ToolPanel title="Pixel size" eyebrow="02 / resolution">
             <div className="grid grid-cols-4 gap-2">
@@ -591,6 +631,11 @@ function UrArtStudio() {
             <div className="mt-4 flex items-center gap-3 rounded-lg border border-border bg-secondary/50 px-3 py-2"><span className="size-7 rounded-md border border-border" style={{ backgroundColor: color }} /><div className="min-w-0"><p className="text-xs font-medium">Active color</p><p className="font-mono text-[10px] uppercase text-muted-foreground">{color}</p></div></div>
             <label className="mt-3 block space-y-1 text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Hex color<input aria-label="Active color hex" value={color} onChange={(event) => setColor(event.target.value)} onBlur={() => { if (parseHex(color)) setColor(toHex(colorChannels(color))); else setStatus('Use #RGB or #RRGGBB') }} className="w-full rounded-lg border border-border bg-secondary/60 px-2.5 py-2 text-sm font-sans normal-case text-foreground outline-none focus:border-primary" /></label>
             {(['Red', 'Green', 'Blue'] as const).map((name, index) => <label key={name} className="mt-2 grid grid-cols-[32px_1fr_34px] items-center gap-2 text-[10px] text-muted-foreground"><span>{name}</span><input aria-label={`${name} intensity`} type="range" min="0" max="255" value={colorChannels(color)[index]} onChange={(event) => updateColorChannel(index, Number(event.target.value))} className="accent-primary" /><span className="font-mono">{colorChannels(color)[index]}</span></label>)}
+            <div className="mt-4 border-t border-border pt-3">
+              <div className="mb-2 flex items-center justify-between"><h3 className="flex items-center gap-1.5 text-xs font-medium"><PaletteIcon className="size-3.5 text-primary" />Saved colors</h3><button type="button" onClick={() => setSavedColors([])} disabled={!savedColors.length} aria-label="Clear saved palette" className="rounded p-1 text-muted-foreground transition hover:bg-secondary hover:text-foreground disabled:opacity-40"><X className="size-3.5" /></button></div>
+              {savedColors.length ? <div className="grid grid-cols-8 gap-2">{savedColors.map((swatch) => <button key={swatch} type="button" title={`${swatch} · select color`} aria-label={`Use saved color ${swatch}`} onClick={() => { setColor(swatch); setTool('draw'); setStatus(`Selected ${swatch}`) }} className={`aspect-square rounded-md border border-border/70 shadow-sm transition hover:scale-110 ${color.toLowerCase() === swatch.toLowerCase() ? 'ring-2 ring-primary ring-offset-2 ring-offset-card' : ''}`} style={{ backgroundColor: swatch }} />)}</div> : <p className="text-[11px] leading-relaxed text-muted-foreground">Colors used in your drawing will be saved here automatically.</p>}
+              <p className="mt-2 text-[10px] text-muted-foreground">Saved on this device · tap a square to reuse</p>
+            </div>
           </ToolPanel>
           <ToolPanel title="Replace color" eyebrow="06 / recolor">
             <div className="grid grid-cols-2 gap-2"><label className="space-y-1 text-[10px] font-mono uppercase text-muted-foreground">From<input value={fromColor} onChange={(event) => setFromColor(event.target.value)} onBlur={() => { if (parseHex(fromColor)) setFromColor(toHex(colorChannels(fromColor))) }} className="w-full rounded-lg border border-border bg-secondary/60 px-2 py-2 text-sm font-sans text-foreground" /></label><label className="space-y-1 text-[10px] font-mono uppercase text-muted-foreground">To<input value={toColor} disabled={replaceMask} onChange={(event) => setToColor(event.target.value)} onBlur={() => { if (parseHex(toColor)) setToColor(toHex(colorChannels(toColor))) }} className="w-full rounded-lg border border-border bg-secondary/60 px-2 py-2 text-sm font-sans text-foreground disabled:opacity-40" /></label></div>
