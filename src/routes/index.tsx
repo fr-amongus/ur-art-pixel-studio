@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import { Download, Eraser, Trash2, Undo2, Redo2, MousePointer2, Globe2, LogIn, RefreshCw, PaintBucket, Replace, Pipette, Palette as PaletteIcon, X } from 'lucide-react'
+import { Download, Eraser, Trash2, Undo2, Redo2, MousePointer2, Globe2, LogIn, RefreshCw, PaintBucket, Replace, Pipette, Palette as PaletteIcon, X, Grid2X2 } from 'lucide-react'
 import { blink } from '@/blink/client'
 import { BlinkClientBoundary } from '@/components/BlinkClientBoundary'
 import type { PublicDrawingsRow } from '@/lib/db-types'
@@ -161,6 +161,7 @@ function UrArtStudio() {
   const [draftWidth, setDraftWidth] = useState('1152')
   const [draftHeight, setDraftHeight] = useState('1000')
   const [tool, setTool] = useState<'draw' | 'erase' | 'fill' | 'eyedropper'>('draw')
+  const [showPixelGrid, setShowPixelGrid] = useState(false)
   const [fromColor, setFromColor] = useState('#5c8df6')
   const [toColor, setToColor] = useState('#58d68d')
   const [replaceMask, setReplaceMask] = useState(false)
@@ -545,6 +546,29 @@ function UrArtStudio() {
     setStatus(`Canvas resized to ${width} × ${height} px`)
   }
 
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      const target = event.target
+      if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName))) return
+      const key = event.key.toLowerCase()
+      if ((event.ctrlKey || event.metaKey) && key === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) redo()
+        else undo()
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && key === 'y') { event.preventDefault(); redo(); return }
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      if (key === 'b') setTool('draw')
+      else if (key === 'e') setTool('erase')
+      else if (key === 'g') setTool('fill')
+      else if (key === 'i') setTool('eyedropper')
+      else if (key === 'x') setColor((current) => current.toLowerCase() === '#17151e' ? '#f7f3ff' : '#17151e')
+    }
+    window.addEventListener('keydown', handleShortcut)
+    return () => window.removeEventListener('keydown', handleShortcut)
+  }, [redo, undo])
+
   return (
     <main className="min-h-dvh bg-background text-foreground selection:bg-primary/30">
       <header className="border-b border-border/70 bg-background/80 backdrop-blur-xl">
@@ -613,13 +637,24 @@ function UrArtStudio() {
 
         <section className="order-1 min-w-0 lg:order-2">
           <div ref={boardRef} className="relative overflow-hidden rounded-2xl border border-border bg-card p-2 shadow-lg sm:p-3">
+            <div className="mb-2 flex items-center gap-1 overflow-x-auto border-b border-border/70 pb-2 sm:mb-3 sm:gap-2">
+              <button type="button" onClick={() => setTool('draw')} aria-label="Draw (B)" aria-pressed={tool === 'draw'} className={`grid size-11 shrink-0 place-items-center rounded-lg border transition ${tool === 'draw' ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-secondary/50 text-muted-foreground hover:text-foreground'}`}><MousePointer2 className="size-4" /></button>
+              <button type="button" onClick={() => setTool('erase')} aria-label="Eraser (E)" aria-pressed={tool === 'erase'} className={`grid size-11 shrink-0 place-items-center rounded-lg border transition ${tool === 'erase' ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-secondary/50 text-muted-foreground hover:text-foreground'}`}><Eraser className="size-4" /></button>
+              <button type="button" onClick={() => setTool('fill')} aria-label="Bucket fill (G)" aria-pressed={tool === 'fill'} className={`grid size-11 shrink-0 place-items-center rounded-lg border transition ${tool === 'fill' ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-secondary/50 text-muted-foreground hover:text-foreground'}`}><PaintBucket className="size-4" /></button>
+              <button type="button" onClick={() => setTool('eyedropper')} aria-label="Pick color (I)" aria-pressed={tool === 'eyedropper'} className={`grid size-11 shrink-0 place-items-center rounded-lg border transition ${tool === 'eyedropper' ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-secondary/50 text-muted-foreground hover:text-foreground'}`}><Pipette className="size-4" /></button>
+              <span className="mx-1 h-7 w-px shrink-0 bg-border" />
+              <button type="button" onClick={undo} disabled={!history.length} aria-label="Undo (Ctrl+Z)" className="grid size-11 shrink-0 place-items-center rounded-lg border border-border bg-secondary/50 text-muted-foreground disabled:opacity-40"><Undo2 className="size-4" /></button>
+              <button type="button" onClick={redo} disabled={!redoStack.length} aria-label="Redo (Ctrl+Shift+Z)" className="grid size-11 shrink-0 place-items-center rounded-lg border border-border bg-secondary/50 text-muted-foreground disabled:opacity-40"><Redo2 className="size-4" /></button>
+              <button type="button" onClick={() => setShowPixelGrid((visible) => !visible)} aria-pressed={showPixelGrid} aria-label="Toggle pixel grid" className={`ml-auto grid size-11 shrink-0 place-items-center rounded-lg border transition ${showPixelGrid ? 'border-primary bg-primary/15 text-primary' : 'border-border bg-secondary/50 text-muted-foreground'}`}><Grid2X2 className="size-4" /></button>
+              <span className="hidden whitespace-nowrap text-[11px] text-muted-foreground sm:inline">B draw · E erase · G fill · I pick · Ctrl+Z undo</span>
+            </div>
             <div className="pointer-events-none absolute left-6 top-5 z-10 flex items-center gap-2 rounded-full border border-border/70 bg-background/75 px-3 py-1.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground backdrop-blur-md">
               <span className="size-1.5 rounded-full bg-primary" /> untitled canvas
             </div>
-            <div className="canvas-frame aspect-square w-full overflow-hidden rounded-xl border border-border/80 bg-[#f7f3ff] sm:aspect-[1.2/1] lg:aspect-[1.15/1]">
-              <canvas ref={canvasRef} width={canvasWidth} height={canvasHeight} className="size-full touch-none cursor-crosshair" onPointerDown={startDrawing} onPointerMove={draw} onPointerUp={finishDrawing} onPointerCancel={finishDrawing} onLostPointerCapture={finishDrawing} />
+            <div className={`canvas-frame relative flex w-full justify-center overflow-auto rounded-xl border border-border/80 bg-[#f7f3ff] ${showPixelGrid ? 'pixel-grid-visible' : ''}`}>
+              <canvas ref={canvasRef} width={canvasWidth} height={canvasHeight} className="block h-auto max-h-[70vh] w-full max-w-full touch-none object-contain cursor-crosshair" onPointerDown={startDrawing} onPointerMove={draw} onPointerUp={finishDrawing} onPointerCancel={finishDrawing} onLostPointerCapture={finishDrawing} />
             </div>
-            <div className="flex items-center justify-between px-2 pt-3 font-mono text-[10px] uppercase tracking-wider text-muted-foreground"><span>{canvasWidth} × {canvasHeight} px</span><span>pressure ready · {tool} mode</span></div>
+            <div className="flex items-center justify-between gap-2 px-2 pt-3 font-mono text-[10px] uppercase tracking-wider text-muted-foreground"><span>{canvasWidth} × {canvasHeight} px</span><span className="truncate">{size}px brush · {tool} mode</span></div>
           </div>
         </section>
 
@@ -678,13 +713,14 @@ function UrArtStudio() {
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {gallery.map((drawing) => (
               <article key={drawing.id} className="overflow-hidden rounded-2xl border border-border bg-card shadow-md transition hover:-translate-y-1 hover:border-primary/50">
-                <div className="canvas-frame aspect-square bg-[#f7f3ff] p-3"><GalleryPreview drawing={drawing} /></div>
+              <div className="canvas-frame flex aspect-square items-center justify-center overflow-hidden bg-[#f7f3ff] p-3"><GalleryPreview drawing={drawing} /></div>
                 <div className="flex items-center justify-between gap-3 p-3"><div className="min-w-0"><h3 className="truncate text-sm font-medium">{drawing.title}</h3><p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{drawing.width} × {drawing.height} px</p></div><Globe2 className="size-4 shrink-0 text-primary" /></div>
               </article>
             ))}
           </div>
         )}
       </section>
+      <p className="sr-only" aria-live="polite">{status}</p>
     </main>
   )
 }
@@ -735,5 +771,5 @@ function GalleryPreview({ drawing }: { drawing: PublicDrawingsRow }) {
       ctx.fillText('Preview unavailable', 20, 30)
     }
   }, [drawing])
-  return <canvas ref={canvasRef} className="size-full" aria-label={`Preview of ${drawing.title}`} />
+  return <canvas ref={canvasRef} className="block max-h-full max-w-full object-contain" aria-label={`Preview of ${drawing.title}`} />
 }

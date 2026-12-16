@@ -182,6 +182,7 @@
   .palette-swatch-active { border-color: var(--color-foreground); outline: 2px solid color-mix(in oklch, var(--primary) 65%, transparent); outline-offset: 2px; }
   .canvas-frame { background-image: linear-gradient(45deg, oklch(0.9 0.01 275) 25%, transparent 25%), linear-gradient(-45deg, oklch(0.9 0.01 275) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, oklch(0.9 0.01 275) 75%), linear-gradient(-45deg, transparent 75%, oklch(0.9 0.01 275) 75%); background-position: 0 0, 0 0, 8px -8px, -8px 8px; background-size: 16px 16px; }
   .canvas-frame canvas { background: #f7f3ff; }
+  .pixel-grid-visible::after { position: absolute; inset: 0; z-index: 2; pointer-events: none; background-image: linear-gradient(to right, oklch(0.3 0.03 275 / 0.18) 1px, transparent 1px), linear-gradient(to bottom, oklch(0.3 0.03 275 / 0.18) 1px, transparent 1px); background-size: 12px 12px; content: ''; }
   .animate-fade-in { animation: fade-in 0.3s ease-in-out; }
   @keyframes fade-in {
     from { opacity: 0; transform: translateY(10px); }
