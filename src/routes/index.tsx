@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import { Download, Eraser, Trash2, Undo2, Redo2, MousePointer2, Globe2, LogIn, RefreshCw, PaintBucket, Replace, Pipette, Palette as PaletteIcon, X, Grid2X2 } from 'lucide-react'
+import { Download, Eraser, Trash2, Undo2, Redo2, MousePointer2, Globe2, LogIn, RefreshCw, PaintBucket, Replace, Pipette, Palette as PaletteIcon, X, Grid2X2, Plus } from 'lucide-react'
 import { blink } from '@/blink/client'
 import { BlinkClientBoundary } from '@/components/BlinkClientBoundary'
 import type { PublicDrawingsRow } from '@/lib/db-types'
@@ -361,6 +361,20 @@ function UrArtStudio() {
   const finishDrawing = (event?: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!drawingRef.current) return
     const completedStroke = activeStrokeRef.current
+    if (event?.type === 'pointercancel' || event?.type === 'lostpointercapture') {
+      const previous = historyRef.current[historyRef.current.length - 1] ?? []
+      historyRef.current = historyRef.current.slice(0, -1)
+      strokesRef.current = previous
+      setHistory(historyRef.current)
+      setStrokes(previous)
+      redraw(previous)
+      drawingRef.current = false
+      activeStrokeRef.current = null
+      activePointsRef.current = []
+      lastPointRef.current = null
+      setStatus('Touch cancelled; incomplete mark removed')
+      return
+    }
     const canvas = canvasRef.current
     const rect = canvas?.getBoundingClientRect()
     if (event?.type === 'pointerup' && lastPointRef.current && rect && event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) {
@@ -403,7 +417,7 @@ function UrArtStudio() {
     setTool('draw')
   }
 
-  const undo = () => {
+  const undo = useCallback(() => {
     const currentHistory = historyRef.current
     if (!currentHistory.length) return
     const previous = currentHistory[currentHistory.length - 1]
@@ -417,9 +431,9 @@ function UrArtStudio() {
     redraw(previous)
     refreshSavedColors()
     setStatus('Undid last mark')
-  }
+  }, [])
 
-  const redo = () => {
+  const redo = useCallback(() => {
     const currentRedo = redoStackRef.current
     if (!currentRedo.length) return
     const next = currentRedo[currentRedo.length - 1]
@@ -433,7 +447,7 @@ function UrArtStudio() {
     redraw(next)
     refreshSavedColors()
     setStatus('Redid last mark')
-  }
+  }, [])
 
   const clearCanvas = () => {
     const current = strokesRef.current
@@ -546,6 +560,32 @@ function UrArtStudio() {
     setStatus(`Canvas resized to ${width} × ${height} px`)
   }
 
+  const commitCanvasDimension = (dimension: 'width' | 'height') => {
+    const draft = dimension === 'width' ? draftWidth : draftHeight
+    const value = Number(draft)
+    if (!draft.trim() || !Number.isFinite(value)) {
+      setDraftWidth(String(canvasWidth))
+      setDraftHeight(String(canvasHeight))
+      setStatus('Canvas dimensions must be between 2 and 4096 pixels')
+      return
+    }
+    if (value < 2 || value > 4096) {
+      setDraftWidth(String(canvasWidth))
+      setDraftHeight(String(canvasHeight))
+      setStatus('Canvas dimensions must be between 2 and 4096 pixels')
+      return
+    }
+    if (dimension === 'width') resizeCanvas(value, canvasHeight)
+    else resizeCanvas(canvasWidth, value)
+  }
+
+  const saveActiveColor = () => {
+    if (!parseHex(color)) { setStatus('Choose a valid color before saving it'); return }
+    const saved = toHex(colorChannels(color))
+    setSavedColors((current) => current.some((entry) => entry.toLowerCase() === saved.toLowerCase()) ? current : [...current, saved].slice(-48))
+    setStatus(`${saved} saved to your palette`)
+  }
+
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       const target = event.target
@@ -563,7 +603,6 @@ function UrArtStudio() {
       else if (key === 'e') setTool('erase')
       else if (key === 'g') setTool('fill')
       else if (key === 'i') setTool('eyedropper')
-      else if (key === 'x') setColor((current) => current.toLowerCase() === '#17151e' ? '#f7f3ff' : '#17151e')
     }
     window.addEventListener('keydown', handleShortcut)
     return () => window.removeEventListener('keydown', handleShortcut)
@@ -618,8 +657,8 @@ function UrArtStudio() {
           </ToolPanel>
           <ToolPanel title="Canvas size" eyebrow="03 / dimensions">
             <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1"><span className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">Width</span><input type="number" min={2} max={4096} value={draftWidth} onChange={(event) => setDraftWidth(event.target.value)} onBlur={() => resizeCanvas(Number(draftWidth) || 2, canvasHeight)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} className="w-full rounded-lg border border-border bg-secondary/60 px-2.5 py-2 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20" /></label>
-              <label className="space-y-1"><span className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">Height</span><input type="number" min={2} max={4096} value={draftHeight} onChange={(event) => setDraftHeight(event.target.value)} onBlur={() => resizeCanvas(canvasWidth, Number(draftHeight) || 2)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} className="w-full rounded-lg border border-border bg-secondary/60 px-2.5 py-2 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20" /></label>
+              <label className="space-y-1"><span className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">Width</span><input type="number" min={2} max={4096} value={draftWidth} onChange={(event) => setDraftWidth(event.target.value)} onBlur={() => commitCanvasDimension('width')} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} className="w-full rounded-lg border border-border bg-secondary/60 px-2.5 py-2 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20" /></label>
+              <label className="space-y-1"><span className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">Height</span><input type="number" min={2} max={4096} value={draftHeight} onChange={(event) => setDraftHeight(event.target.value)} onBlur={() => commitCanvasDimension('height')} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} className="w-full rounded-lg border border-border bg-secondary/60 px-2.5 py-2 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20" /></label>
             </div>
             <div className="mt-3 grid grid-cols-2 gap-1.5">
               {canvasPresets.map((preset) => <button key={preset.label} onClick={() => resizeCanvas(preset.width, preset.height)} className={`rounded-md border px-1.5 py-1.5 font-mono text-[9px] transition hover:border-primary/60 hover:bg-primary/10 ${canvasWidth === preset.width && canvasHeight === preset.height ? 'border-primary/70 bg-primary/10 text-primary' : 'border-border text-muted-foreground'}`}>{preset.label}</button>)}
@@ -652,7 +691,7 @@ function UrArtStudio() {
               <span className="size-1.5 rounded-full bg-primary" /> untitled canvas
             </div>
             <div className={`canvas-frame relative flex w-full justify-center overflow-auto rounded-xl border border-border/80 bg-[#f7f3ff] ${showPixelGrid ? 'pixel-grid-visible' : ''}`}>
-              <canvas ref={canvasRef} width={canvasWidth} height={canvasHeight} className="block h-auto max-h-[70vh] w-full max-w-full touch-none object-contain cursor-crosshair" onPointerDown={startDrawing} onPointerMove={draw} onPointerUp={finishDrawing} onPointerCancel={finishDrawing} onLostPointerCapture={finishDrawing} />
+              <canvas ref={canvasRef} width={canvasWidth} height={canvasHeight} className="block h-auto w-full max-w-full touch-none cursor-crosshair" onPointerDown={startDrawing} onPointerMove={draw} onPointerUp={finishDrawing} onPointerCancel={finishDrawing} onLostPointerCapture={finishDrawing} />
             </div>
             <div className="flex items-center justify-between gap-2 px-2 pt-3 font-mono text-[10px] uppercase tracking-wider text-muted-foreground"><span>{canvasWidth} × {canvasHeight} px</span><span className="truncate">{size}px brush · {tool} mode</span></div>
           </div>
@@ -667,7 +706,7 @@ function UrArtStudio() {
             <label className="mt-3 block space-y-1 text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Hex color<input aria-label="Active color hex" value={color} onChange={(event) => setColor(event.target.value)} onBlur={() => { if (parseHex(color)) setColor(toHex(colorChannels(color))); else setStatus('Use #RGB or #RRGGBB') }} className="w-full rounded-lg border border-border bg-secondary/60 px-2.5 py-2 text-sm font-sans normal-case text-foreground outline-none focus:border-primary" /></label>
             {(['Red', 'Green', 'Blue'] as const).map((name, index) => <label key={name} className="mt-2 grid grid-cols-[32px_1fr_34px] items-center gap-2 text-[10px] text-muted-foreground"><span>{name}</span><input aria-label={`${name} intensity`} type="range" min="0" max="255" value={colorChannels(color)[index]} onChange={(event) => updateColorChannel(index, Number(event.target.value))} className="accent-primary" /><span className="font-mono">{colorChannels(color)[index]}</span></label>)}
             <div className="mt-4 border-t border-border pt-3">
-              <div className="mb-2 flex items-center justify-between"><h3 className="flex items-center gap-1.5 text-xs font-medium"><PaletteIcon className="size-3.5 text-primary" />Saved colors</h3><button type="button" onClick={() => setSavedColors([])} disabled={!savedColors.length} aria-label="Clear saved palette" className="rounded p-1 text-muted-foreground transition hover:bg-secondary hover:text-foreground disabled:opacity-40"><X className="size-3.5" /></button></div>
+              <div className="mb-2 flex items-center justify-between"><h3 className="flex items-center gap-1.5 text-xs font-medium"><PaletteIcon className="size-3.5 text-primary" />Saved colors</h3><div className="flex items-center gap-1"><button type="button" onClick={saveActiveColor} aria-label="Save active color to palette" title="Save active color" className="rounded p-1 text-muted-foreground transition hover:bg-secondary hover:text-foreground"><Plus className="size-3.5" /></button><button type="button" onClick={() => setSavedColors([])} disabled={!savedColors.length} aria-label="Clear saved palette" className="rounded p-1 text-muted-foreground transition hover:bg-secondary hover:text-foreground disabled:opacity-40"><X className="size-3.5" /></button></div></div>
               {savedColors.length ? <div className="grid grid-cols-8 gap-2">{savedColors.map((swatch) => <button key={swatch} type="button" title={`${swatch} · select color`} aria-label={`Use saved color ${swatch}`} onClick={() => { setColor(swatch); setTool('draw'); setStatus(`Selected ${swatch}`) }} className={`aspect-square rounded-md border border-border/70 shadow-sm transition hover:scale-110 ${color.toLowerCase() === swatch.toLowerCase() ? 'ring-2 ring-primary ring-offset-2 ring-offset-card' : ''}`} style={{ backgroundColor: swatch }} />)}</div> : <p className="text-[11px] leading-relaxed text-muted-foreground">Colors used in your drawing will be saved here automatically.</p>}
               <p className="mt-2 text-[10px] text-muted-foreground">Saved on this device · tap a square to reuse</p>
             </div>
@@ -713,7 +752,7 @@ function UrArtStudio() {
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {gallery.map((drawing) => (
               <article key={drawing.id} className="overflow-hidden rounded-2xl border border-border bg-card shadow-md transition hover:-translate-y-1 hover:border-primary/50">
-              <div className="canvas-frame flex aspect-square items-center justify-center overflow-hidden bg-[#f7f3ff] p-3"><GalleryPreview drawing={drawing} /></div>
+                <div className="canvas-frame flex aspect-square items-center justify-center overflow-hidden bg-[#f7f3ff] p-3"><GalleryPreview drawing={drawing} /></div>
                 <div className="flex items-center justify-between gap-3 p-3"><div className="min-w-0"><h3 className="truncate text-sm font-medium">{drawing.title}</h3><p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{drawing.width} × {drawing.height} px</p></div><Globe2 className="size-4 shrink-0 text-primary" /></div>
               </article>
             ))}
